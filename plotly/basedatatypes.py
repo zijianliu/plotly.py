@@ -23,275 +23,49 @@ from .optional_imports import get_module
 from . import shapeannotation
 from . import _subplots
 
-# Create Undefined sentinel value
-#   - Setting a property to None removes any existing value
-#   - Setting a property to Undefined leaves existing value unmodified
-Undefined = object()
+from ._param_utils import (
+    Undefined,
+    len_dict_item as _len_dict_item,
+    str_to_dict_path_full as _str_to_dict_path_full,
+    remake_path_from_tuple as _remake_path_from_tuple,
+    check_path_in_prop_tree as _check_path_in_prop_tree,
+    str_to_dict_path,
+    set_in,
+    vals_equal,
+    combine_dicts as _combine_dicts,
+    set_property_provided_value as _set_property_provided_value,
+    normalize_trace_indexes,
+    validate_rows_cols,
+    raise_invalid_rows_cols,
+    BaseFigureProxy,
+)
 
+from ._subplot_manager import (
+    is_select_subplot_coordinates_arg as _is_select_subplot_coordinates_arg,
+    indexing_combinations as _indexing_combinations,
+    SubplotManager,
+    set_trace_grid_position,
+    get_subplot_for_trace,
+)
 
-def _len_dict_item(item):
-    """
-    Because a parsed dict path is a tuple containings strings or integers, to
-    know the length of the resulting string when printing we might need to
-    convert to a string before calling len on it.
-    """
-    try:
-        temp = len(item)
-    except TypeError:
-        try:
-            temp = len("%d" % (item,))
-        except TypeError:
-            raise ValueError(
-                "Cannot find string length of an item that is not string-like nor an integer."
-            )
-    return temp
+from ._trace_manager import (
+    TraceManager,
+    selector_matches,
+    filter_by_selector,
+    generator as _generator,
+    build_dispatch_plan,
+    is_key_path_compatible,
+    perform_restyle,
+    normalize_rows_cols_params,
+)
 
-
-def _str_to_dict_path_full(key_path_str):
-    """
-    Convert a key path string into a tuple of key path elements and also
-    return a tuple of indices marking the beginning of each element in the
-    string.
-
-    Parameters
-    ----------
-    key_path_str : str
-        Key path string, where nested keys are joined on '.' characters
-        and array indexes are specified using brackets
-        (e.g. 'foo.bar[1]')
-    Returns
-    -------
-    tuple[str | int]
-    tuple [int]
-    """
-    # skip all the parsing if the string is empty
-    if len(key_path_str):
-        # split string on ".[]" and filter out empty strings
-        key_path2 = split_multichar([key_path_str], list(".[]"))
-        # Split out underscore
-        # e.g. ['foo', 'bar_baz', '1'] -> ['foo', 'bar', 'baz', '1']
-        key_path3 = []
-        underscore_props = BaseFigure._valid_underscore_properties
-
-        def _make_hyphen_key(key):
-            if "_" in key[1:]:
-                # For valid properties that contain underscores (error_x)
-                # replace the underscores with hyphens to protect them
-                # from being split up
-                for under_prop, hyphen_prop in underscore_props.items():
-                    key = key.replace(under_prop, hyphen_prop)
-            return key
-
-        def _make_underscore_key(key):
-            return key.replace("-", "_")
-
-        key_path2b = list(map(_make_hyphen_key, key_path2))
-
-        # Here we want to split up each non-empty string in the list at
-        # underscores and recombine the strings using chomp_empty_strings so
-        # that leading, trailing and multiple _ will be preserved
-        def _split_and_chomp(s):
-            if not len(s):
-                return s
-            s_split = split_multichar([s], list("_"))
-            # handle key paths like "a_path_", "_another_path", or
-            # "yet__another_path" by joining extra "_" to the string to the right or
-            # the empty string if at the end
-            s_chomped = chomp_empty_strings(s_split, "_", reverse=True)
-            return s_chomped
-
-        # after running _split_and_chomp on key_path2b, it will be a list
-        # containing strings and lists of strings; concatenate the sublists with
-        # the list ("lift" the items out of the sublists)
-        key_path2c = list(
-            reduce(
-                lambda x, y: x + y if isinstance(y, list) else x + [y],
-                map(_split_and_chomp, key_path2b),
-                [],
-            )
-        )
-
-        key_path2d = list(map(_make_underscore_key, key_path2c))
-        all_elem_idcs = tuple(split_string_positions(list(key_path2d)))
-        # remove empty strings, and indices pointing to them
-        key_elem_pairs = list(filter(lambda t: len(t[1]), enumerate(key_path2d)))
-        key_path3 = [x for _, x in key_elem_pairs]
-        elem_idcs = [all_elem_idcs[i] for i, _ in key_elem_pairs]
-
-        # Convert elements to ints if possible.
-        # e.g. ['foo', 'bar', '0'] -> ['foo', 'bar', 0]
-        for i in range(len(key_path3)):
-            try:
-                key_path3[i] = int(key_path3[i])
-            except ValueError as _:
-                pass
-    else:
-        key_path3 = []
-        elem_idcs = []
-
-    return (tuple(key_path3), elem_idcs)
-
-
-def _remake_path_from_tuple(props):
-    """
-    try to remake a path using the properties in props
-    """
-    if len(props) == 0:
-        return ""
-
-    def _add_square_brackets_to_number(n):
-        if isinstance(n, int):
-            return "[%d]" % (n,)
-        return n
-
-    def _prepend_dot_if_not_number(s):
-        if not s.startswith("["):
-            return "." + s
-        return s
-
-    props_all_str = list(map(_add_square_brackets_to_number, props))
-    props_w_underscore = props_all_str[:1] + list(
-        map(_prepend_dot_if_not_number, props_all_str[1:])
-    )
-    return "".join(props_w_underscore)
-
-
-def _check_path_in_prop_tree(obj, path, error_cast=None):
-    """
-    obj:        the object in which the first property is looked up
-    path:       the path that will be split into properties to be looked up
-                path can also be a tuple. In this case, it is combined using .
-                and [] because it is impossible to reconstruct the string fully
-                in order to give a decent error message.
-    error_cast: this function walks down the property tree by looking up values
-                in objects. So this will throw exceptions that are thrown by
-                __getitem__, but in some cases we are checking the path for a
-                different reason and would prefer throwing a more relevant
-                exception (e.g., __getitem__ throws KeyError but __setitem__
-                throws ValueError for subclasses of BasePlotlyType and
-                BaseFigure). So the resulting error can be "casted" to the
-                passed in type, if not None.
-    returns
-          an Exception object or None. The caller can raise this
-          exception to see where the lookup error occurred.
-    """
-    if isinstance(path, tuple):
-        path = _remake_path_from_tuple(path)
-    prop, prop_idcs = _str_to_dict_path_full(path)
-    prev_objs = []
-    for i, p in enumerate(prop):
-        arg = ""
-        prev_objs.append(obj)
-        try:
-            obj = obj[p]
-        except (ValueError, KeyError, IndexError, TypeError) as e:
-            arg = e.args[0]
-            if issubclass(e.__class__, TypeError):
-                # If obj doesn't support subscripting, state that and show the
-                # (valid) property that gives the object that doesn't support
-                # subscripting.
-                if i > 0:
-                    validator = prev_objs[i - 1]._get_validator(prop[i - 1])
-                    arg += """
-
-Invalid value received for the '{plotly_name}' property of {parent_name}
-
-{description}""".format(
-                        parent_name=validator.parent_name,
-                        plotly_name=validator.plotly_name,
-                        description=validator.description(),
-                    )
-                # In case i is 0, the best we can do is indicate the first
-                # property in the string as having caused the error
-                disp_i = max(i - 1, 0)
-                dict_item_len = _len_dict_item(prop[disp_i])
-                # if the path has trailing underscores, the prop string will start with "_"
-                trailing_underscores = ""
-                if prop[i][0] == "_":
-                    trailing_underscores = " and path has trailing underscores"
-                # if the path has trailing underscores and the display index is
-                # one less than the prop index (see above), then we can also
-                # indicate the offending underscores
-                if (trailing_underscores != "") and (disp_i != i):
-                    dict_item_len += _len_dict_item(prop[i])
-                arg += """
-
-Property does not support subscripting%s:
-%s
-%s""" % (
-                    trailing_underscores,
-                    path,
-                    display_string_positions(
-                        prop_idcs, disp_i, length=dict_item_len, char="^"
-                    ),
-                )
-            else:
-                # State that the property for which subscripting was attempted
-                # is bad and indicate the start of the bad property.
-                arg += """
-Bad property path:
-%s
-%s""" % (
-                    path,
-                    display_string_positions(
-                        prop_idcs, i, length=_len_dict_item(prop[i]), char="^"
-                    ),
-                )
-            # Make KeyError more pretty by changing it to a PlotlyKeyError,
-            # because the Python interpreter has a special way of printing
-            # KeyError
-            if isinstance(e, KeyError):
-                e = PlotlyKeyError()
-            if error_cast is not None:
-                e = error_cast()
-            e.args = (arg,)
-            return e
-    return None
-
-
-def _combine_dicts(dicts):
-    all_args = dict()
-    for d in dicts:
-        for k in d:
-            all_args[k] = d[k]
-    return all_args
-
-
-def _indexing_combinations(dims, alls, product=False):
-    """
-    Gives indexing tuples specified by the coordinates in dims.
-    If a member of dims is 'all' then it is replaced by the corresponding member
-    in alls.
-    If product is True, then the cartesian product of all the indices is
-    returned, otherwise the zip (that means index lists of mis-matched length
-    will yield a list of tuples whose length is the length of the shortest
-    list).
-    """
-    if len(dims) == 0:
-        # this is because list(itertools.product(*[])) returns [()] which has non-zero
-        # length!
-        return []
-    if len(dims) != len(alls):
-        raise ValueError(
-            "Must have corresponding values in alls for each value of dims. Got dims=%s and alls=%s."
-            % (str(dims), str(alls))
-        )
-    r = []
-    for d, a in zip(dims, alls):
-        if d == "all":
-            d = a
-        elif not isinstance(d, list):
-            d = [d]
-        r.append(d)
-    if product:
-        return itertools.product(*r)
-    else:
-        return zip(*r)
-
-
-def _is_select_subplot_coordinates_arg(*args):
-    """Returns true if any args are lists or the string 'all'"""
-    return any((a == "all") or isinstance(a, list) for a in args)
+from ._layout_manager import (
+    LayoutManager,
+    perform_relayout,
+    add_annotation_like,
+    build_axis_spanning_shape,
+    get_annotation_like_filters,
+)
 
 
 def _axis_spanning_shapes_docstr(shape_type):
@@ -378,24 +152,6 @@ annotation_*: any parameters to go.layout.Annotation can be passed as
     Any named function parameters that can be passed to 'add_shape',
     except for x0, x1, y0, y1 or type."""
     return docstr
-
-
-def _generator(i):
-    """ "cast" an iterator to a generator"""
-    for x in i:
-        yield x
-
-
-def _set_property_provided_value(obj, name, arg, provided):
-    """
-    Initialize a property of this object using the provided value
-    or a value popped from the arguments dictionary. If neither
-    is available, do not set the property.
-    """
-    val = arg.pop(name, None)
-    val = provided if provided is not None else val
-    if val is not None:
-        obj[name] = val
 
 
 class BaseFigure(object):
@@ -1851,20 +1607,7 @@ Invalid property path '{key_path_str}' for trace class {trace_class}
         -------
         tuple[str | int]
         """
-        if (
-            isinstance(key_path_str, str)
-            and "." not in key_path_str
-            and "[" not in key_path_str
-            and "_" not in key_path_str
-        ):
-            # Fast path for common case that avoids regular expressions
-            return (key_path_str,)
-        elif isinstance(key_path_str, tuple):
-            # Nothing to do
-            return key_path_str
-        else:
-            ret = _str_to_dict_path_full(key_path_str)[0]
-            return ret
+        return str_to_dict_path(key_path_str)
 
     @staticmethod
     def _set_in(d, key_path_str, v):
@@ -1888,110 +1631,7 @@ Invalid property path '{key_path_str}' for trace class {trace_class}
             True if set resulted in modification of dict (i.e. v was not
             already present at the specified location), False otherwise.
         """
-
-        # Validate inputs
-        # ---------------
-        assert isinstance(d, dict)
-
-        # Compute key path
-        # ----------------
-        # Convert the key_path_str into a tuple of key paths
-        # e.g. 'foo.bar[0]' -> ('foo', 'bar', 0)
-        key_path = BaseFigure._str_to_dict_path(key_path_str)
-
-        # Initialize val_parent
-        # ---------------------
-        # This variable will be assigned to the parent of the next key path
-        # element currently being processed
-        val_parent = d
-
-        # Initialize parent dict or list of value to be assigned
-        # -----------------------------------------------------
-        for kp, key_path_el in enumerate(key_path[:-1]):
-            # Extend val_parent list if needed
-            if isinstance(val_parent, list) and isinstance(key_path_el, int):
-                while len(val_parent) <= key_path_el:
-                    val_parent.append(None)
-
-            elif isinstance(val_parent, dict) and key_path_el not in val_parent:
-                if isinstance(key_path[kp + 1], int):
-                    val_parent[key_path_el] = []
-                else:
-                    val_parent[key_path_el] = {}
-
-            val_parent = val_parent[key_path_el]
-
-        # Assign value to final parent dict or list
-        # --------------------------------------------
-        # ### Get reference to final key path element ###
-        last_key = key_path[-1]
-
-        # ### Track whether assignment alters parent ###
-        val_changed = False
-
-        # v is Undefined
-        # --------------
-        # Don't alter val_parent
-        if v is Undefined:
-            pass
-
-        # v is None
-        # ---------
-        # Check whether we can remove key from parent
-        elif v is None:
-            if isinstance(val_parent, dict):
-                if last_key in val_parent:
-                    # Parent is a dict and has last_key as a current key so
-                    # we can pop the key, which alters parent
-                    val_parent.pop(last_key)
-                    val_changed = True
-            elif isinstance(val_parent, list):
-                if isinstance(last_key, int) and 0 <= last_key < len(val_parent):
-                    # Parent is a list and last_key is a valid index so we
-                    # can set the element value to None
-                    val_parent[last_key] = None
-                    val_changed = True
-            else:
-                # Unsupported parent type (numpy array for example)
-                raise ValueError(
-                    """
-    Cannot remove element of type {typ} at location {raw_key}""".format(
-                        typ=type(val_parent), raw_key=key_path_str
-                    )
-                )
-        # v is a valid value
-        # ------------------
-        # Check whether parent should be updated
-        else:
-            if isinstance(val_parent, dict):
-                if last_key not in val_parent or not BasePlotlyType._vals_equal(
-                    val_parent[last_key], v
-                ):
-                    # Parent is a dict and does not already contain the
-                    # value v at key last_key
-                    val_parent[last_key] = v
-                    val_changed = True
-            elif isinstance(val_parent, list):
-                if isinstance(last_key, int):
-                    # Extend list with Nones if needed so that last_key is
-                    # in bounds
-                    while len(val_parent) <= last_key:
-                        val_parent.append(None)
-
-                    if not BasePlotlyType._vals_equal(val_parent[last_key], v):
-                        # Parent is a list and does not already contain the
-                        # value v at index last_key
-                        val_parent[last_key] = v
-                        val_changed = True
-            else:
-                # Unsupported parent type (numpy array for example)
-                raise ValueError(
-                    """
-    Cannot set element of type {typ} at location {raw_key}""".format(
-                        typ=type(val_parent), raw_key=key_path_str
-                    )
-                )
-        return val_changed
+        return set_in(d, key_path_str, v)
 
     # Add traces
     # ----------
@@ -2676,20 +2316,7 @@ Invalid property path '{key_path_str}' for layout
         the specified plotly object for the purpose of relayout/restyle
         operation
         """
-
-        # Convert string to tuple of path components
-        # e.g. 'foo[0].bar[1]' -> ('foo', 0, 'bar', 1)
-        key_path_tuple = BaseFigure._str_to_dict_path(key_path_str)
-
-        # Remove trailing integer component
-        # e.g. ('foo', 0, 'bar', 1) -> ('foo', 0, 'bar')
-        # We do this because it's fine for relayout/restyle to create new
-        # elements in the final array in the path.
-        if isinstance(key_path_tuple[-1], int):
-            key_path_tuple = key_path_tuple[:-1]
-
-        # Test whether modified key path tuple is in plotly_obj
-        return key_path_tuple in plotly_obj
+        return is_key_path_compatible(key_path_str, plotly_obj)
 
     def _relayout_child(self, child, key_path_str, val):
         """
@@ -2772,25 +2399,7 @@ Invalid property path '{key_path_str}' for layout
                                           ('font', 'color')},
              ('xaxis', 'rangeselector', 'font'): {('color',)}}
         """
-        dispatch_plan = {}
-
-        for key_path_str in key_path_strs:
-            key_path = BaseFigure._str_to_dict_path(key_path_str)
-            key_path_so_far = ()
-            keys_left = key_path
-
-            # Iterate down the key path
-            for next_key in key_path:
-                if key_path_so_far not in dispatch_plan:
-                    dispatch_plan[key_path_so_far] = set()
-
-                to_add = [keys_left[: i + 1] for i in range(len(keys_left))]
-                dispatch_plan[key_path_so_far].update(to_add)
-
-                key_path_so_far = key_path_so_far + (next_key,)
-                keys_left = keys_left[1:]
-
-        return dispatch_plan
+        return build_dispatch_plan(key_path_strs)
 
     def _dispatch_layout_change_callbacks(self, relayout_data):
         """
@@ -5711,27 +5320,7 @@ on_change callbacks are not supported in this case.
         bool
             True if v1 and v2 are equal, False otherwise
         """
-        np = get_module("numpy", should_load=False)
-        if np is not None and (
-            isinstance(v1, np.ndarray) or isinstance(v2, np.ndarray)
-        ):
-            return np.array_equal(v1, v2)
-        elif isinstance(v1, (list, tuple)):
-            # Handle recursive equality on lists and tuples
-            return (
-                isinstance(v2, (list, tuple))
-                and len(v1) == len(v2)
-                and all(BasePlotlyType._vals_equal(e1, e2) for e1, e2 in zip(v1, v2))
-            )
-        elif isinstance(v1, dict):
-            # Handle recursive equality on dicts
-            return (
-                isinstance(v2, dict)
-                and set(v1.keys()) == set(v2.keys())
-                and all(BasePlotlyType._vals_equal(v1[k], v2[k]) for k in v1)
-            )
-        else:
-            return v1 == v2
+        return vals_equal(v1, v2)
 
 
 class BaseLayoutHierarchyType(BasePlotlyType):
