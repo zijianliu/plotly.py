@@ -47,6 +47,110 @@ def _len_dict_item(item):
     return temp
 
 
+def _make_hyphen_key(key, underscore_props):
+    """
+    Replace underscores with hyphens for valid properties that contain underscores.
+    
+    For valid properties that contain underscores (error_x), replace the 
+    underscores with hyphens to protect them from being split up.
+    
+    Parameters
+    ----------
+    key : str
+        The key to process
+    underscore_props : dict
+        Mapping of underscore properties to hyphen properties
+    
+    Returns
+    -------
+    str
+        Processed key with protected underscores replaced
+    """
+    if "_" in key[1:]:
+        for under_prop, hyphen_prop in underscore_props.items():
+            key = key.replace(under_prop, hyphen_prop)
+    return key
+
+
+def _make_underscore_key(key):
+    """Replace hyphens with underscores."""
+    return key.replace("-", "_")
+
+
+def _split_and_chomp(s):
+    """
+    Split string at underscores and recombine using chomp_empty_strings.
+    
+    Handles key paths like "a_path_", "_another_path", or "yet__another_path" 
+    by joining extra "_" to the string to the right or the empty string if at the end.
+    
+    Parameters
+    ----------
+    s : str
+        String to split
+    
+    Returns
+    -------
+    str or list
+        Processed string or list of strings
+    """
+    if not len(s):
+        return s
+    s_split = split_multichar([s], list("_"))
+    # handle key paths like "a_path_", "_another_path", or
+    # "yet__another_path" by joining extra "_" to the string to the right or
+    # the empty string if at the end
+    s_chomped = chomp_empty_strings(s_split, "_", reverse=True)
+    return s_chomped
+
+
+def _lift_sublists(key_path):
+    """
+    Concatenate sublists with the list ("lift" the items out of sublists).
+    
+    Parameters
+    ----------
+    key_path : list
+        List containing strings and lists of strings
+    
+    Returns
+    -------
+    list
+        Flattened list
+    """
+    return list(
+        reduce(
+            lambda x, y: x + y if isinstance(y, list) else x + [y],
+            key_path,
+            [],
+        )
+    )
+
+
+def _convert_to_ints(key_path):
+    """
+    Convert string elements to ints if possible.
+    
+    e.g. ['foo', 'bar', '0'] -> ['foo', 'bar', 0]
+    
+    Parameters
+    ----------
+    key_path : list
+        List of key path elements
+    
+    Returns
+    -------
+    list
+        List with numeric strings converted to integers
+    """
+    for i in range(len(key_path)):
+        try:
+            key_path[i] = int(key_path[i])
+        except ValueError:
+            pass
+    return key_path
+
+
 def _str_to_dict_path_full(key_path_str):
     """
     Convert a key path string into a tuple of key path elements and also
@@ -68,63 +172,32 @@ def _str_to_dict_path_full(key_path_str):
     if len(key_path_str):
         # split string on ".[]" and filter out empty strings
         key_path2 = split_multichar([key_path_str], list(".[]"))
-        # Split out underscore
-        # e.g. ['foo', 'bar_baz', '1'] -> ['foo', 'bar', 'baz', '1']
-        key_path3 = []
+        
+        # Get underscore properties mapping
         underscore_props = BaseFigure._valid_underscore_properties
-
-        def _make_hyphen_key(key):
-            if "_" in key[1:]:
-                # For valid properties that contain underscores (error_x)
-                # replace the underscores with hyphens to protect them
-                # from being split up
-                for under_prop, hyphen_prop in underscore_props.items():
-                    key = key.replace(under_prop, hyphen_prop)
-            return key
-
-        def _make_underscore_key(key):
-            return key.replace("-", "_")
-
-        key_path2b = list(map(_make_hyphen_key, key_path2))
-
-        # Here we want to split up each non-empty string in the list at
-        # underscores and recombine the strings using chomp_empty_strings so
-        # that leading, trailing and multiple _ will be preserved
-        def _split_and_chomp(s):
-            if not len(s):
-                return s
-            s_split = split_multichar([s], list("_"))
-            # handle key paths like "a_path_", "_another_path", or
-            # "yet__another_path" by joining extra "_" to the string to the right or
-            # the empty string if at the end
-            s_chomped = chomp_empty_strings(s_split, "_", reverse=True)
-            return s_chomped
-
-        # after running _split_and_chomp on key_path2b, it will be a list
-        # containing strings and lists of strings; concatenate the sublists with
-        # the list ("lift" the items out of the sublists)
-        key_path2c = list(
-            reduce(
-                lambda x, y: x + y if isinstance(y, list) else x + [y],
-                map(_split_and_chomp, key_path2b),
-                [],
-            )
-        )
-
-        key_path2d = list(map(_make_underscore_key, key_path2c))
-        all_elem_idcs = tuple(split_string_positions(list(key_path2d)))
-        # remove empty strings, and indices pointing to them
-        key_elem_pairs = list(filter(lambda t: len(t[1]), enumerate(key_path2d)))
+        
+        # Protect underscore properties by replacing with hyphens
+        key_path2b = list(map(lambda k: _make_hyphen_key(k, underscore_props), key_path2))
+        
+        # Split at underscores and handle special cases
+        key_path2c = list(map(_split_and_chomp, key_path2b))
+        
+        # Lift sublists into main list
+        key_path2d = _lift_sublists(key_path2c)
+        
+        # Restore hyphens to underscores
+        key_path2e = list(map(_make_underscore_key, key_path2d))
+        
+        # Calculate element indices
+        all_elem_idcs = tuple(split_string_positions(list(key_path2e)))
+        
+        # Remove empty strings and their indices
+        key_elem_pairs = list(filter(lambda t: len(t[1]), enumerate(key_path2e)))
         key_path3 = [x for _, x in key_elem_pairs]
         elem_idcs = [all_elem_idcs[i] for i, _ in key_elem_pairs]
 
-        # Convert elements to ints if possible.
-        # e.g. ['foo', 'bar', '0'] -> ['foo', 'bar', 0]
-        for i in range(len(key_path3)):
-            try:
-                key_path3[i] = int(key_path3[i])
-            except ValueError as _:
-                pass
+        # Convert elements to ints if possible
+        key_path3 = _convert_to_ints(key_path3)
     else:
         key_path3 = []
         elem_idcs = []
@@ -470,199 +543,38 @@ class BaseFigure(object):
         """
         from .validator_cache import ValidatorCache
 
-        data_validator = ValidatorCache.get_validator("", "data")
-        frames_validator = ValidatorCache.get_validator("", "frames")
-        layout_validator = ValidatorCache.get_validator("", "layout")
-
         super(BaseFigure, self).__init__()
 
         # Initialize validation
         self._validate = kwargs.pop("_validate", True)
 
-        # Assign layout_plotly to layout
-        # ------------------------------
-        # See docstring note for explanation
-        layout = layout_plotly
+        # Initialize validators
+        self._data_validator = self._create_data_validator(ValidatorCache)
+        self._layout_validator = ValidatorCache.get_validator("", "layout")
+        self._frames_validator = ValidatorCache.get_validator("", "frames")
 
-        # Subplot properties
-        # ------------------
-        # These properties are used by the tools.make_subplots logic.
-        # We initialize them to None here, before checking if the input data
-        # object is a BaseFigure, or a dict with _grid_str and _grid_ref
-        # properties, in which case we bring over the _grid* properties of
-        # the input
+        # Initialize subplot properties
         self._grid_str = None
         self._grid_ref = None
 
-        # Handle case where data is a Figure or Figure-like dict
-        # ------------------------------------------------------
-        if isinstance(data, BaseFigure):
-            # Bring over subplot fields
-            self._grid_str = data._grid_str
-            self._grid_ref = data._grid_ref
-
-            # Extract data, layout, and frames
-            data, layout, frames = data.data, data.layout, data.frames
-
-        elif isinstance(data, dict) and (
-            "data" in data or "layout" in data or "frames" in data
-        ):
-            # Bring over subplot fields
-            self._grid_str = data.get("_grid_str", None)
-            self._grid_ref = data.get("_grid_ref", None)
-
-            # Extract data, layout, and frames
-            data, layout, frames = (
-                data.get("data", None),
-                data.get("layout", None),
-                data.get("frames", None),
-            )
-
-        # Handle data (traces)
-        # --------------------
-        # ### Construct data validator ###
-        # This is the validator that handles importing sequences of trace
-        # objects
-        # We make a copy because we are overriding the set_uid attribute
-        # and do not want to alter all other uses of the cached data_validator
-        self._data_validator = copy(data_validator)
-        self._data_validator.set_uid = self._set_trace_uid
-
-        # ### Import traces ###
-        data = self._data_validator.validate_coerce(
-            data, skip_invalid=skip_invalid, _validate=self._validate
+        # Extract figure components from input data
+        data, layout, frames = self._extract_figure_components(
+            data, layout_plotly, frames
         )
 
-        # ### Save tuple of trace objects ###
-        self._data_objs = data
+        # Initialize traces, layout, frames, and config
+        self._initialize_traces(data, skip_invalid)
+        self._initialize_layout(layout, skip_invalid)
+        self._initialize_config()
+        self._initialize_frames(frames, skip_invalid)
+        self._initialize_batch_context()
+        self._initialize_animation_validators()
 
-        # ### Import clone of trace properties ###
-        # The _data property is a list of dicts containing the properties
-        # explicitly set by the user for each trace.
-        self._data = [deepcopy(trace._props) for trace in data]
-
-        # ### Create data defaults ###
-        # _data_defaults is a tuple of dicts, one for each trace. When
-        # running in a widget context, these defaults are populated with
-        # all property values chosen by the Plotly.js library that
-        # aren't explicitly specified by the user.
-        #
-        # Note: No property should exist in both the _data and
-        # _data_defaults for the same trace.
-        self._data_defaults = [{} for _ in data]
-
-        # ### Reparent trace objects ###
-        for trace_ind, trace in enumerate(data):
-            # By setting the trace's parent to be this figure, we tell the
-            # trace object to use the figure's _data and _data_defaults
-            # dicts to get/set its properties, rather than using the trace
-            # object's internal _orphan_props dict.
-            trace._parent = self
-
-            # We clear the orphan props since the trace no longer needs then
-            trace._orphan_props.clear()
-
-            # Set trace index
-            trace._trace_ind = trace_ind
-
-        # Layout
-        # ------
-        # ### Construct layout validator ###
-        # This is the validator that handles importing Layout objects
-        self._layout_validator = layout_validator
-
-        # ### Import Layout ###
-        self._layout_obj = self._layout_validator.validate_coerce(
-            layout, skip_invalid=skip_invalid, _validate=self._validate
-        )
-
-        # ### Import clone of layout properties ###
-        self._layout = deepcopy(self._layout_obj._props)
-
-        # ### Initialize layout defaults dict ###
-        self._layout_defaults = {}
-
-        # ### Reparent layout object ###
-        self._layout_obj._orphan_props.clear()
-        self._layout_obj._parent = self
-
-        # Config
-        # ------
-        # Pass along default config to the front end. For now this just
-        # ensures that the plotly domain url gets passed to the front end.
-        # In the future we can extend this to allow the user to supply
-        # arbitrary config options like in plotly.offline.plot/iplot.  But
-        # this will require a fair amount of testing to determine which
-        # options are compatible with FigureWidget.
-        from plotly.offline.offline import _get_jconfig
-
-        self._config = _get_jconfig(None)
-
-        # Frames
-        # ------
-
-        # ### Construct frames validator ###
-        # This is the validator that handles importing sequences of frame
-        # objects
-        self._frames_validator = frames_validator
-
-        # ### Import frames ###
-        self._frame_objs = self._frames_validator.validate_coerce(
-            frames, skip_invalid=skip_invalid
-        )
-
-        # Note: Because frames are not currently supported in the widget
-        # context, we don't need to follow the pattern above and create
-        # _frames and _frame_defaults properties and then reparent the
-        # frames. The figure doesn't need to be notified of
-        # changes to the properties in the frames object hierarchy.
-
-        # Context manager
-        # ---------------
-
-        # ### batch mode indicator ###
-        # Flag that indicates whether we're currently inside a batch_*()
-        # context
-        self._in_batch_mode = False
-
-        # ### Batch trace edits ###
-        # Dict from trace indexes to trace edit dicts. These trace edit dicts
-        # are suitable as `data` elements of Plotly.animate, but not
-        # the Plotly.update (See `_build_update_params_from_batch`)
-        self._batch_trace_edits = OrderedDict()
-
-        # ### Batch layout edits ###
-        # Dict from layout properties to new layout values. This dict is
-        # directly suitable for use in Plotly.animate and Plotly.update
-        self._batch_layout_edits = OrderedDict()
-
-        # Animation property validators
-        # -----------------------------
-        from . import animation
-
-        self._animation_duration_validator = animation.DurationValidator()
-        self._animation_easing_validator = animation.EasingValidator()
-
-        # Template
-        # --------
-        # ### Check for default template ###
+        # Initialize template
         self._initialize_layout_template()
 
-        # Process kwargs
-        # --------------
-        for k, v in kwargs.items():
-            err = _check_path_in_prop_tree(self, k)
-            if err is None:
-                self[k] = v
-            elif not skip_invalid:
-                type_err = TypeError("invalid Figure property: {}".format(k))
-                type_err.args = (
-                    type_err.args[0]
-                    + """
-%s"""
-                    % (err.args[0],),
-                )
-                raise type_err
+        # Process remaining kwargs
+        self._process_figure_kwargs(kwargs, skip_invalid)
 
     # Magic Methods
     # -------------
@@ -850,6 +762,214 @@ class BaseFigure(object):
             pio.show(self)
         else:
             print(repr(self))
+
+    # Initialization helper methods
+    # ------------------------------
+    def _create_data_validator(self, validator_cache):
+        """
+        Create a data validator with custom UID setter.
+        
+        We make a copy because we are overriding the set_uid attribute
+        and do not want to alter all other uses of the cached data_validator.
+        
+        Parameters
+        ----------
+        validator_cache : ValidatorCache
+            The validator cache to get the base data validator from
+        
+        Returns
+        -------
+        DataValidator
+            Configured data validator
+        """
+        data_validator = validator_cache.get_validator("", "data")
+        data_validator_copy = copy(data_validator)
+        data_validator_copy.set_uid = self._set_trace_uid
+        return data_validator_copy
+
+    def _extract_figure_components(self, data, layout_plotly, frames):
+        """
+        Extract data, layout, and frames from input.
+        
+        Handles cases where data is a BaseFigure, a dict with figure keys,
+        or raw data. Also extracts subplot grid properties when available.
+        
+        Parameters
+        ----------
+        data : BaseFigure or dict or list
+            Input data which may contain the full figure specification
+        layout_plotly : dict or None
+            Layout specification (only used if data doesn't contain layout)
+        frames : list or None
+            Frames specification (only used if data doesn't contain frames)
+        
+        Returns
+        -------
+        tuple
+            (data, layout, frames) extracted from input
+        """
+        layout = layout_plotly
+        
+        if isinstance(data, BaseFigure):
+            # Bring over subplot fields
+            self._grid_str = data._grid_str
+            self._grid_ref = data._grid_ref
+            # Extract data, layout, and frames
+            data, layout, frames = data.data, data.layout, data.frames
+        elif isinstance(data, dict) and (
+            "data" in data or "layout" in data or "frames" in data
+        ):
+            # Bring over subplot fields
+            self._grid_str = data.get("_grid_str", None)
+            self._grid_ref = data.get("_grid_ref", None)
+            # Extract data, layout, and frames
+            extracted_data = data.get("data", None)
+            extracted_layout = data.get("layout", None)
+            extracted_frames = data.get("frames", None)
+            data = extracted_data
+            layout = extracted_layout if layout is None else layout
+            frames = extracted_frames if frames is None else frames
+        
+        return data, layout, frames
+
+    def _initialize_traces(self, data, skip_invalid):
+        """
+        Initialize traces from data.
+        
+        Validates and coerces data into trace objects, sets up data storage,
+        and establishes parent-child relationships.
+        
+        Parameters
+        ----------
+        data : list or tuple
+            Trace data to import
+        skip_invalid : bool
+            Whether to skip invalid properties
+        """
+        # Import traces
+        data = self._data_validator.validate_coerce(
+            data, skip_invalid=skip_invalid, _validate=self._validate
+        )
+
+        # Save tuple of trace objects
+        self._data_objs = data
+
+        # Import clone of trace properties
+        self._data = [deepcopy(trace._props) for trace in data]
+
+        # Create data defaults
+        self._data_defaults = [{} for _ in data]
+
+        # Reparent trace objects
+        for trace_ind, trace in enumerate(data):
+            trace._parent = self
+            trace._orphan_props.clear()
+            trace._trace_ind = trace_ind
+
+    def _initialize_layout(self, layout, skip_invalid):
+        """
+        Initialize layout from input.
+        
+        Validates and coerces layout, sets up layout storage,
+        and establishes parent-child relationship.
+        
+        Parameters
+        ----------
+        layout : dict or None
+            Layout specification
+        skip_invalid : bool
+            Whether to skip invalid properties
+        """
+        # Import Layout
+        self._layout_obj = self._layout_validator.validate_coerce(
+            layout, skip_invalid=skip_invalid, _validate=self._validate
+        )
+
+        # Import clone of layout properties
+        self._layout = deepcopy(self._layout_obj._props)
+
+        # Initialize layout defaults dict
+        self._layout_defaults = {}
+
+        # Reparent layout object
+        self._layout_obj._orphan_props.clear()
+        self._layout_obj._parent = self
+
+    def _initialize_config(self):
+        """
+        Initialize config with default values.
+        
+        Pass along default config to the front end.
+        """
+        from plotly.offline.offline import _get_jconfig
+        self._config = _get_jconfig(None)
+
+    def _initialize_frames(self, frames, skip_invalid):
+        """
+        Initialize frames from input.
+        
+        Validates and coerces frames. Note: Frames are not currently
+        supported in the widget context, so we don't need to follow the
+        pattern used for traces and layout.
+        
+        Parameters
+        ----------
+        frames : list or None
+            Frame specifications
+        skip_invalid : bool
+            Whether to skip invalid properties
+        """
+        self._frame_objs = self._frames_validator.validate_coerce(
+            frames, skip_invalid=skip_invalid
+        )
+
+    def _initialize_batch_context(self):
+        """
+        Initialize batch editing context.
+        
+        Sets up data structures for tracking batch updates to traces and layout.
+        """
+        # Flag that indicates whether we're currently inside a batch_*() context
+        self._in_batch_mode = False
+
+        # Dict from trace indexes to trace edit dicts
+        self._batch_trace_edits = OrderedDict()
+
+        # Dict from layout properties to new layout values
+        self._batch_layout_edits = OrderedDict()
+
+    def _initialize_animation_validators(self):
+        """
+        Initialize animation property validators.
+        """
+        from . import animation
+        self._animation_duration_validator = animation.DurationValidator()
+        self._animation_easing_validator = animation.EasingValidator()
+
+    def _process_figure_kwargs(self, kwargs, skip_invalid):
+        """
+        Process remaining kwargs after initialization.
+        
+        Parameters
+        ----------
+        kwargs : dict
+            Remaining keyword arguments
+        skip_invalid : bool
+            Whether to skip invalid properties
+        """
+        for k, v in kwargs.items():
+            err = _check_path_in_prop_tree(self, k)
+            if err is None:
+                self[k] = v
+            elif not skip_invalid:
+                type_err = TypeError("invalid Figure property: {}".format(k))
+                type_err.args = (
+                    type_err.args[0]
+                    + """
+%s"""
+                    % (err.args[0],),
+                )
+                raise type_err
 
     def _set_property(self, name, arg, provided):
         """
@@ -5306,9 +5426,129 @@ class BasePlotlyType(object):
 
         return val
 
+    def _validate_and_coerce(self, prop, val):
+        """
+        Validate and coerce a property value.
+
+        Parameters
+        ----------
+        prop : str
+            Property name
+        val
+            Property value to validate
+
+        Returns
+        -------
+        The validated and coerced value
+        """
+        validator = self._get_validator(prop)
+        return validator.validate_coerce(val, skip_invalid=self._skip_invalid)
+
+    def _save_state_snapshot(self, val, is_array=False):
+        """
+        Save a deep copy of the current state for comparison.
+
+        Parameters
+        ----------
+        val : BasePlotlyType or tuple
+            Current value(s)
+        is_array : bool
+            Whether this is an array property
+
+        Returns
+        -------
+        Deep copy of the state or None
+        """
+        if val is None:
+            return None
+        if is_array:
+            return [deepcopy(v._props) for v in val]
+        return deepcopy(val._props)
+
+    def _update_props_dict(self, prop, new_dict_val):
+        """
+        Update the _props dictionary with the new value.
+
+        Parameters
+        ----------
+        prop : str
+            Property name
+        new_dict_val : dict or list or None
+            New value to store
+        """
+        if not self._in_batch_mode:
+            if not new_dict_val:
+                if self._props and prop in self._props:
+                    self._props.pop(prop)
+            else:
+                self._init_props()
+                self._props[prop] = new_dict_val
+
+    def _send_update_if_changed(self, prop, curr_dict_val, new_dict_val):
+        """
+        Send property update notification if value changed.
+
+        Parameters
+        ----------
+        prop : str
+            Property name
+        curr_dict_val : dict or list or None
+            Current value
+        new_dict_val : dict or list or None
+            New value
+        """
+        if not BasePlotlyType._vals_equal(curr_dict_val, new_dict_val):
+            self._send_prop_set(prop, new_dict_val)
+
+    def _reparent_new_value(self, val, is_array=False):
+        """
+        Reparent new value(s) and clear orphan data.
+
+        Parameters
+        ----------
+        val : BasePlotlyType or tuple
+            New value(s) to reparent
+        is_array : bool
+            Whether this is an array property
+        """
+        if val is None:
+            return
+        if is_array:
+            for v in val:
+                v._orphan_props.clear()
+                v._parent = self
+        elif isinstance(val, BasePlotlyType):
+            val._parent = self
+            val._orphan_props.clear()
+
+    def _unparent_old_value(self, curr_val, curr_dict_val, is_array=False):
+        """
+        Unparent old value(s) and restore orphan data.
+
+        Parameters
+        ----------
+        curr_val : BasePlotlyType or tuple
+            Old value(s)
+        curr_dict_val : dict or list or None
+            Deep copy of old state
+        is_array : bool
+            Whether this is an array property
+        """
+        if curr_val is None:
+            return
+        if is_array:
+            for cv, cv_dict in zip(curr_val, curr_dict_val or []):
+                if cv_dict is not None:
+                    cv._orphan_props.update(cv_dict)
+                cv._parent = None
+        else:
+            if curr_dict_val is not None:
+                curr_val._orphan_props.update(curr_dict_val)
+            curr_val._parent = None
+
     def _set_compound_prop(self, prop, val):
         """
-        Set the value of a compound property
+        Set the value of a compound property.
 
         Parameters
         ----------
@@ -5322,72 +5562,30 @@ class BasePlotlyType(object):
         BasePlotlyType
             The coerced assigned object
         """
-
-        # val is Undefined
-        # ----------------
         if val is Undefined:
-            # Do nothing
             return
 
-        # Import value
-        # ------------
-        validator = self._get_validator(prop)
-        val = validator.validate_coerce(val, skip_invalid=self._skip_invalid)
-
-        # Save deep copies of current and new states
-        # ------------------------------------------
+        val = self._validate_and_coerce(prop, val)
         curr_val = self._compound_props.get(prop, None)
-        if curr_val is not None:
-            curr_dict_val = deepcopy(curr_val._props)
-        else:
-            curr_dict_val = None
+        curr_dict_val = self._save_state_snapshot(curr_val)
+        new_dict_val = self._save_state_snapshot(val)
 
-        if val is not None:
-            new_dict_val = deepcopy(val._props)
-        else:
-            new_dict_val = None
+        self._update_props_dict(prop, new_dict_val)
+        self._send_update_if_changed(prop, curr_dict_val, new_dict_val)
+        self._reparent_new_value(val)
+        self._unparent_old_value(curr_val, curr_dict_val)
 
-        # Update _props dict
-        # ------------------
-        if not self._in_batch_mode:
-            if not new_dict_val:
-                if self._props and prop in self._props:
-                    self._props.pop(prop)
-            else:
-                self._init_props()
-                self._props[prop] = new_dict_val
-
-        # Send update if there was a change in value
-        # ------------------------------------------
-        if not BasePlotlyType._vals_equal(curr_dict_val, new_dict_val):
-            self._send_prop_set(prop, new_dict_val)
-
-        # Reparent
-        # --------
-        # ### Reparent new value and clear orphan data ###
-        if isinstance(val, BasePlotlyType):
-            val._parent = self
-            val._orphan_props.clear()
-
-        # ### Unparent old value and update orphan data ###
-        if curr_val is not None:
-            if curr_dict_val is not None:
-                curr_val._orphan_props.update(curr_dict_val)
-            curr_val._parent = None
-
-        # Update _compound_props
-        # ----------------------
         self._compound_props[prop] = val
         return val
 
     def _set_array_prop(self, prop, val):
         """
-        Set the value of a compound property
+        Set the value of a compound array property.
 
         Parameters
         ----------
         prop : str
-            Name of a compound property
+            Name of a compound array property
         val
             The new property value
 
@@ -5396,63 +5594,19 @@ class BasePlotlyType(object):
         tuple[BasePlotlyType]
             The coerced assigned object
         """
-
-        # val is Undefined
-        # ----------------
         if val is Undefined:
-            # Do nothing
             return
 
-        # Import value
-        # ------------
-        validator = self._get_validator(prop)
-        val = validator.validate_coerce(val, skip_invalid=self._skip_invalid)
-
-        # Save deep copies of current and new states
-        # ------------------------------------------
+        val = self._validate_and_coerce(prop, val)
         curr_val = self._compound_array_props.get(prop, None)
-        if curr_val is not None:
-            curr_dict_vals = [deepcopy(cv._props) for cv in curr_val]
-        else:
-            curr_dict_vals = None
+        curr_dict_vals = self._save_state_snapshot(curr_val, is_array=True)
+        new_dict_vals = self._save_state_snapshot(val, is_array=True)
 
-        if val is not None:
-            new_dict_vals = [deepcopy(nv._props) for nv in val]
-        else:
-            new_dict_vals = None
+        self._update_props_dict(prop, new_dict_vals)
+        self._send_update_if_changed(prop, curr_dict_vals, new_dict_vals)
+        self._reparent_new_value(val, is_array=True)
+        self._unparent_old_value(curr_val, curr_dict_vals, is_array=True)
 
-        # Update _props dict
-        # ------------------
-        if not self._in_batch_mode:
-            if not new_dict_vals:
-                if self._props and prop in self._props:
-                    self._props.pop(prop)
-            else:
-                self._init_props()
-                self._props[prop] = new_dict_vals
-
-        # Send update if there was a change in value
-        # ------------------------------------------
-        if not BasePlotlyType._vals_equal(curr_dict_vals, new_dict_vals):
-            self._send_prop_set(prop, new_dict_vals)
-
-        # Reparent
-        # --------
-        # ### Reparent new values and clear orphan data ###
-        if val is not None:
-            for v in val:
-                v._orphan_props.clear()
-                v._parent = self
-
-        # ### Unparent old value and update orphan data ###
-        if curr_val is not None:
-            for cv, cv_dict in zip(curr_val, curr_dict_vals):
-                if cv_dict is not None:
-                    cv._orphan_props.update(cv_dict)
-                cv._parent = None
-
-        # Update _compound_array_props
-        # ----------------------------
         self._compound_array_props[prop] = val
         return val
 
@@ -5816,21 +5970,55 @@ class BaseLayoutType(BaseLayoutHierarchyType):
 
     def _process_kwargs(self, **kwargs):
         """
-        Process any extra kwargs that are not predefined as constructor params
+        Process any extra kwargs that are not predefined as constructor params.
+        
+        Separates subplot kwargs from regular kwargs and processes each group
+        with the appropriate handler.
         """
-        unknown_kwargs = {
-            k: v for k, v in kwargs.items() if not self._subplot_re_match(k)
-        }
+        unknown_kwargs, subplot_kwargs = self._categorize_kwargs(kwargs)
         super(BaseLayoutHierarchyType, self)._process_kwargs(**unknown_kwargs)
+        self._process_subplot_kwargs(subplot_kwargs)
 
-        subplot_kwargs = {k: v for k, v in kwargs.items() if self._subplot_re_match(k)}
+    def _categorize_kwargs(self, kwargs):
+        """
+        Separate kwargs into regular and subplot kwargs.
+        
+        Parameters
+        ----------
+        kwargs : dict
+            Keyword arguments to categorize
+            
+        Returns
+        -------
+        tuple
+            (unknown_kwargs, subplot_kwargs) dictionaries
+        """
+        unknown_kwargs = {}
+        subplot_kwargs = {}
+        
+        for k, v in kwargs.items():
+            if self._subplot_re_match(k):
+                subplot_kwargs[k] = v
+            else:
+                unknown_kwargs[k] = v
+        
+        return unknown_kwargs, subplot_kwargs
 
+    def _process_subplot_kwargs(self, subplot_kwargs):
+        """
+        Process subplot-specific kwargs.
+        
+        Parameters
+        ----------
+        subplot_kwargs : dict
+            Subplot keyword arguments
+        """
         for prop, value in subplot_kwargs.items():
             self._set_subplotid_prop(prop, value)
 
     def _set_subplotid_prop(self, prop, value):
         """
-        Set a subplot property on the layout
+        Set a subplot property on the layout.
 
         Parameters
         ----------
@@ -5840,14 +6028,39 @@ class BaseLayoutType(BaseLayoutHierarchyType):
             Subplot value
         """
         # Get regular expression match
-        # ----------------------------
-        # Note: we already tested that match exists in the constructor
         match = self._subplot_re_match(prop)
         subplot_prop = match.group(1)
         suffix_digit = int(match.group(2))
 
         # Validate suffix digit
-        # ---------------------
+        self._validate_subplot_suffix(suffix_digit, prop)
+
+        # Handle suffix_digit == 1 (e.g. xaxis1 -> xaxis)
+        prop = self._normalize_subplot_prop(prop, subplot_prop, suffix_digit)
+
+        # Add property to valid props if not already present
+        self._add_valid_subplot_prop(prop)
+
+        # Set the compound property
+        self._set_compound_prop(prop, value)
+        self._subplotid_props.add(prop)
+
+    def _validate_subplot_suffix(self, suffix_digit, prop):
+        """
+        Validate that subplot suffix digit is >= 1.
+        
+        Parameters
+        ----------
+        suffix_digit : int
+            The suffix digit to validate
+        prop : str
+            The property name (for error message)
+            
+        Raises
+        ------
+        TypeError
+            If suffix_digit is 0
+        """
         if suffix_digit == 0:
             raise TypeError(
                 "Subplot properties may only be suffixed by an "
@@ -5855,24 +6068,41 @@ class BaseLayoutType(BaseLayoutHierarchyType):
                 "Received {k}".format(k=prop)
             )
 
-        # Handle suffix_digit == 1
-        # ------------------------
-        # In this case we remove suffix digit (e.g. xaxis1 -> xaxis)
+    def _normalize_subplot_prop(self, prop, subplot_prop, suffix_digit):
+        """
+        Normalize subplot property name.
+        
+        Removes suffix digit of 1 (e.g. xaxis1 -> xaxis).
+        
+        Parameters
+        ----------
+        prop : str
+            Original property name
+        subplot_prop : str
+            Base subplot property name
+        suffix_digit : int
+            The suffix digit
+            
+        Returns
+        -------
+        str
+            Normalized property name
+        """
         if suffix_digit == 1:
-            prop = subplot_prop
+            return subplot_prop
+        return prop
 
-        # Construct and add validator
-        # ---------------------------
+    def _add_valid_subplot_prop(self, prop):
+        """
+        Add property to valid props if not already present.
+        
+        Parameters
+        ----------
+        prop : str
+            Property name to add
+        """
         if prop not in self._valid_props:
             self._valid_props.add(prop)
-
-        # Import value
-        # ------------
-        # Use the standard _set_compound_prop method to
-        # validate/coerce/import subplot value. This must be called AFTER
-        # the validator instance is added to self._validators above.
-        self._set_compound_prop(prop, value)
-        self._subplotid_props.add(prop)
 
     def _strip_subplot_suffix_of_1(self, prop):
         """
