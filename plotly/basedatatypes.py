@@ -469,200 +469,191 @@ class BaseFigure(object):
             is invalid AND skip_invalid is False
         """
         from .validator_cache import ValidatorCache
-
-        data_validator = ValidatorCache.get_validator("", "data")
-        frames_validator = ValidatorCache.get_validator("", "frames")
-        layout_validator = ValidatorCache.get_validator("", "layout")
+        from ._figure_utils import process_kwargs
 
         super(BaseFigure, self).__init__()
 
         # Initialize validation
         self._validate = kwargs.pop("_validate", True)
 
-        # Assign layout_plotly to layout
-        # ------------------------------
-        # See docstring note for explanation
+        # Initialize layout alias for explanation
         layout = layout_plotly
 
-        # Subplot properties
-        # ------------------
-        # These properties are used by the tools.make_subplots logic.
-        # We initialize them to None here, before checking if the input data
-        # object is a BaseFigure, or a dict with _grid_str and _grid_ref
-        # properties, in which case we bring over the _grid* properties of
-        # the input
+        # Initialize subplot properties
+        self._init_subplot_properties()
+
+        # Get validators from cache
+        data_validator = ValidatorCache.get_validator("", "data")
+        frames_validator = ValidatorCache.get_validator("", "frames")
+        layout_validator = ValidatorCache.get_validator("", "layout")
+
+        # Process input data (handle BaseFigure or dict input)
+        data, layout, frames = self._process_input_data(data, layout, frames)
+
+        # Initialize data traces
+        self._init_data_traces(data_validator, data, skip_invalid)
+
+        # Initialize layout
+        self._init_layout(layout_validator, layout, skip_invalid)
+
+        # Initialize config
+        self._init_config()
+
+        # Initialize frames
+        self._init_frames(frames_validator, frames, skip_invalid)
+
+        # Initialize context manager state
+        self._init_batch_mode_state()
+
+        # Initialize animation validators
+        self._init_animation_validators()
+
+        # Initialize template
+        self._initialize_layout_template()
+
+        # Process kwargs
+        process_kwargs(self, kwargs, skip_invalid)
+
+    def _init_subplot_properties(self):
+        """Initialize subplot-related properties."""
         self._grid_str = None
         self._grid_ref = None
 
-        # Handle case where data is a Figure or Figure-like dict
-        # ------------------------------------------------------
+    def _process_input_data(self, data, layout, frames):
+        """
+        Process input data, handling BaseFigure and dict input cases.
+        
+        Returns
+        -------
+        tuple
+            Processed (data, layout, frames) tuple
+        """
         if isinstance(data, BaseFigure):
-            # Bring over subplot fields
+            # Bring over subplot fields from BaseFigure
             self._grid_str = data._grid_str
             self._grid_ref = data._grid_ref
-
             # Extract data, layout, and frames
-            data, layout, frames = data.data, data.layout, data.frames
-
+            return data.data, data.layout, data.frames
+        
         elif isinstance(data, dict) and (
             "data" in data or "layout" in data or "frames" in data
         ):
-            # Bring over subplot fields
+            # Bring over subplot fields from dict
             self._grid_str = data.get("_grid_str", None)
             self._grid_ref = data.get("_grid_ref", None)
-
             # Extract data, layout, and frames
-            data, layout, frames = (
+            return (
                 data.get("data", None),
                 data.get("layout", None),
                 data.get("frames", None),
             )
+        
+        return data, layout, frames
 
-        # Handle data (traces)
-        # --------------------
-        # ### Construct data validator ###
-        # This is the validator that handles importing sequences of trace
-        # objects
-        # We make a copy because we are overriding the set_uid attribute
-        # and do not want to alter all other uses of the cached data_validator
-        self._data_validator = copy(data_validator)
+    def _init_data_traces(self, data_validator, data, skip_invalid):
+        """
+        Initialize data traces with validation and reparenting.
+        
+        Parameters
+        ----------
+        data_validator : validator
+            Data validator instance
+        data : list|tuple
+            Raw data to process
+        skip_invalid : bool
+            Whether to skip invalid entries
+        """
+        from copy import copy as shallow_copy
+        
+        # Create data validator with custom set_uid
+        self._data_validator = shallow_copy(data_validator)
         self._data_validator.set_uid = self._set_trace_uid
 
-        # ### Import traces ###
+        # Validate and coerce data
         data = self._data_validator.validate_coerce(
             data, skip_invalid=skip_invalid, _validate=self._validate
         )
 
-        # ### Save tuple of trace objects ###
+        # Save tuple of trace objects
         self._data_objs = data
 
-        # ### Import clone of trace properties ###
-        # The _data property is a list of dicts containing the properties
-        # explicitly set by the user for each trace.
+        # Import clone of trace properties
         self._data = [deepcopy(trace._props) for trace in data]
 
-        # ### Create data defaults ###
-        # _data_defaults is a tuple of dicts, one for each trace. When
-        # running in a widget context, these defaults are populated with
-        # all property values chosen by the Plotly.js library that
-        # aren't explicitly specified by the user.
-        #
-        # Note: No property should exist in both the _data and
-        # _data_defaults for the same trace.
+        # Create data defaults
         self._data_defaults = [{} for _ in data]
 
-        # ### Reparent trace objects ###
+        # Reparent trace objects
         for trace_ind, trace in enumerate(data):
-            # By setting the trace's parent to be this figure, we tell the
-            # trace object to use the figure's _data and _data_defaults
-            # dicts to get/set its properties, rather than using the trace
-            # object's internal _orphan_props dict.
             trace._parent = self
-
-            # We clear the orphan props since the trace no longer needs then
             trace._orphan_props.clear()
-
-            # Set trace index
             trace._trace_ind = trace_ind
 
-        # Layout
-        # ------
-        # ### Construct layout validator ###
-        # This is the validator that handles importing Layout objects
+    def _init_layout(self, layout_validator, layout, skip_invalid):
+        """
+        Initialize layout with validation and reparenting.
+        
+        Parameters
+        ----------
+        layout_validator : validator
+            Layout validator instance
+        layout : dict|BaseLayoutType
+            Layout to process
+        skip_invalid : bool
+            Whether to skip invalid entries
+        """
         self._layout_validator = layout_validator
 
-        # ### Import Layout ###
+        # Validate and coerce layout
         self._layout_obj = self._layout_validator.validate_coerce(
             layout, skip_invalid=skip_invalid, _validate=self._validate
         )
 
-        # ### Import clone of layout properties ###
+        # Import clone of layout properties
         self._layout = deepcopy(self._layout_obj._props)
 
-        # ### Initialize layout defaults dict ###
+        # Initialize layout defaults dict
         self._layout_defaults = {}
 
-        # ### Reparent layout object ###
+        # Reparent layout object
         self._layout_obj._orphan_props.clear()
         self._layout_obj._parent = self
 
-        # Config
-        # ------
-        # Pass along default config to the front end. For now this just
-        # ensures that the plotly domain url gets passed to the front end.
-        # In the future we can extend this to allow the user to supply
-        # arbitrary config options like in plotly.offline.plot/iplot.  But
-        # this will require a fair amount of testing to determine which
-        # options are compatible with FigureWidget.
+    def _init_config(self):
+        """Initialize figure config from offline config."""
         from plotly.offline.offline import _get_jconfig
-
         self._config = _get_jconfig(None)
 
-        # Frames
-        # ------
-
-        # ### Construct frames validator ###
-        # This is the validator that handles importing sequences of frame
-        # objects
+    def _init_frames(self, frames_validator, frames, skip_invalid):
+        """
+        Initialize frames with validation.
+        
+        Parameters
+        ----------
+        frames_validator : validator
+            Frames validator instance
+        frames : list|tuple
+            Frames to process
+        skip_invalid : bool
+            Whether to skip invalid entries
+        """
         self._frames_validator = frames_validator
-
-        # ### Import frames ###
         self._frame_objs = self._frames_validator.validate_coerce(
             frames, skip_invalid=skip_invalid
         )
 
-        # Note: Because frames are not currently supported in the widget
-        # context, we don't need to follow the pattern above and create
-        # _frames and _frame_defaults properties and then reparent the
-        # frames. The figure doesn't need to be notified of
-        # changes to the properties in the frames object hierarchy.
-
-        # Context manager
-        # ---------------
-
-        # ### batch mode indicator ###
-        # Flag that indicates whether we're currently inside a batch_*()
-        # context
+    def _init_batch_mode_state(self):
+        """Initialize batch mode state and edit structures."""
+        from collections import OrderedDict
         self._in_batch_mode = False
-
-        # ### Batch trace edits ###
-        # Dict from trace indexes to trace edit dicts. These trace edit dicts
-        # are suitable as `data` elements of Plotly.animate, but not
-        # the Plotly.update (See `_build_update_params_from_batch`)
         self._batch_trace_edits = OrderedDict()
-
-        # ### Batch layout edits ###
-        # Dict from layout properties to new layout values. This dict is
-        # directly suitable for use in Plotly.animate and Plotly.update
         self._batch_layout_edits = OrderedDict()
 
-        # Animation property validators
-        # -----------------------------
+    def _init_animation_validators(self):
+        """Initialize animation property validators."""
         from . import animation
-
         self._animation_duration_validator = animation.DurationValidator()
         self._animation_easing_validator = animation.EasingValidator()
-
-        # Template
-        # --------
-        # ### Check for default template ###
-        self._initialize_layout_template()
-
-        # Process kwargs
-        # --------------
-        for k, v in kwargs.items():
-            err = _check_path_in_prop_tree(self, k)
-            if err is None:
-                self[k] = v
-            elif not skip_invalid:
-                type_err = TypeError("invalid Figure property: {}".format(k))
-                type_err.args = (
-                    type_err.args[0]
-                    + """
-%s"""
-                    % (err.args[0],),
-                )
-                raise type_err
 
     # Magic Methods
     # -------------
@@ -3921,94 +3912,8 @@ Invalid property path '{key_path_str}' for layout
             :class:`BasePlotlyType`, ``update_obj`` should be a tuple or list
             of dicts
         """
-        from _plotly_utils.basevalidators import (
-            CompoundValidator,
-            CompoundArrayValidator,
-        )
-
-        if update_obj is None:
-            # Nothing to do
-            return
-        elif isinstance(plotly_obj, BasePlotlyType):
-            # Handle initializing subplot ids
-            # -------------------------------
-            # This should be valid even if xaxis2 hasn't been initialized:
-            # >>> layout.update(xaxis2={'title': 'xaxis 2'})
-            for key in update_obj:
-                # special handling for missing keys that match _subplot_re_match
-                if key not in plotly_obj and isinstance(plotly_obj, BaseLayoutType):
-                    # try _subplot_re_match
-                    match = plotly_obj._subplot_re_match(key)
-                    if match:
-                        # We need to create a subplotid object
-                        plotly_obj[key] = {}
-                        continue
-
-                err = _check_path_in_prop_tree(plotly_obj, key, error_cast=ValueError)
-                if err is not None:
-                    raise err
-
-            # Convert update_obj to dict
-            # --------------------------
-            if isinstance(update_obj, BasePlotlyType):
-                update_obj = update_obj.to_plotly_json()
-
-            # Process valid properties
-            # ------------------------
-            for key in update_obj:
-                val = update_obj[key]
-
-                if overwrite:
-                    # Don't recurse and assign property as-is
-                    plotly_obj[key] = val
-                    continue
-
-                validator = plotly_obj._get_prop_validator(key)
-
-                if isinstance(validator, CompoundValidator) and isinstance(val, dict):
-                    # Update compound objects recursively
-                    # plotly_obj[key].update(val)
-                    BaseFigure._perform_update(plotly_obj[key], val)
-                elif isinstance(validator, CompoundArrayValidator):
-                    if plotly_obj[key]:
-                        # plotly_obj has an existing non-empty array for key
-                        # In this case we merge val into the existing elements
-                        BaseFigure._perform_update(plotly_obj[key], val)
-
-                        # If update tuple is longer that current tuple, append the
-                        # extra elements to the end
-                        if isinstance(val, (list, tuple)) and len(val) > len(
-                            plotly_obj[key]
-                        ):
-                            plotly_obj[key] = plotly_obj[key] + tuple(
-                                val[len(plotly_obj[key]) :]
-                            )
-                    else:
-                        # plotly_obj is an empty or uninitialized list for key
-                        # In this case we accept val as is
-                        plotly_obj[key] = val
-                else:
-                    # Assign non-compound value
-                    plotly_obj[key] = val
-
-        elif isinstance(plotly_obj, tuple):
-            if len(update_obj) == 0:
-                # Nothing to do
-                return
-            else:
-                for i, plotly_element in enumerate(plotly_obj):
-                    if isinstance(update_obj, dict):
-                        if i in update_obj:
-                            update_element = update_obj[i]
-                        else:
-                            continue
-                    else:
-                        update_element = update_obj[i % len(update_obj)]
-                    BaseFigure._perform_update(plotly_element, update_element)
-        else:
-            raise ValueError(
-                "Unexpected plotly object with type {typ}".format(typ=type(plotly_obj))
-            )
+        from ._figure_utils import update_plotly_object
+        update_plotly_object(plotly_obj, update_obj, overwrite)
 
     @staticmethod
     def _index_is(iterable, val):
@@ -5322,72 +5227,17 @@ class BasePlotlyType(object):
         BasePlotlyType
             The coerced assigned object
         """
-
-        # val is Undefined
-        # ----------------
-        if val is Undefined:
-            # Do nothing
-            return
-
-        # Import value
-        # ------------
-        validator = self._get_validator(prop)
-        val = validator.validate_coerce(val, skip_invalid=self._skip_invalid)
-
-        # Save deep copies of current and new states
-        # ------------------------------------------
-        curr_val = self._compound_props.get(prop, None)
-        if curr_val is not None:
-            curr_dict_val = deepcopy(curr_val._props)
-        else:
-            curr_dict_val = None
-
-        if val is not None:
-            new_dict_val = deepcopy(val._props)
-        else:
-            new_dict_val = None
-
-        # Update _props dict
-        # ------------------
-        if not self._in_batch_mode:
-            if not new_dict_val:
-                if self._props and prop in self._props:
-                    self._props.pop(prop)
-            else:
-                self._init_props()
-                self._props[prop] = new_dict_val
-
-        # Send update if there was a change in value
-        # ------------------------------------------
-        if not BasePlotlyType._vals_equal(curr_dict_val, new_dict_val):
-            self._send_prop_set(prop, new_dict_val)
-
-        # Reparent
-        # --------
-        # ### Reparent new value and clear orphan data ###
-        if isinstance(val, BasePlotlyType):
-            val._parent = self
-            val._orphan_props.clear()
-
-        # ### Unparent old value and update orphan data ###
-        if curr_val is not None:
-            if curr_dict_val is not None:
-                curr_val._orphan_props.update(curr_dict_val)
-            curr_val._parent = None
-
-        # Update _compound_props
-        # ----------------------
-        self._compound_props[prop] = val
-        return val
+        from ._figure_utils import set_compound_prop
+        return set_compound_prop(self, prop, val)
 
     def _set_array_prop(self, prop, val):
         """
-        Set the value of a compound property
+        Set the value of a compound array property
 
         Parameters
         ----------
         prop : str
-            Name of a compound property
+            Name of a compound array property
         val
             The new property value
 
@@ -5396,65 +5246,8 @@ class BasePlotlyType(object):
         tuple[BasePlotlyType]
             The coerced assigned object
         """
-
-        # val is Undefined
-        # ----------------
-        if val is Undefined:
-            # Do nothing
-            return
-
-        # Import value
-        # ------------
-        validator = self._get_validator(prop)
-        val = validator.validate_coerce(val, skip_invalid=self._skip_invalid)
-
-        # Save deep copies of current and new states
-        # ------------------------------------------
-        curr_val = self._compound_array_props.get(prop, None)
-        if curr_val is not None:
-            curr_dict_vals = [deepcopy(cv._props) for cv in curr_val]
-        else:
-            curr_dict_vals = None
-
-        if val is not None:
-            new_dict_vals = [deepcopy(nv._props) for nv in val]
-        else:
-            new_dict_vals = None
-
-        # Update _props dict
-        # ------------------
-        if not self._in_batch_mode:
-            if not new_dict_vals:
-                if self._props and prop in self._props:
-                    self._props.pop(prop)
-            else:
-                self._init_props()
-                self._props[prop] = new_dict_vals
-
-        # Send update if there was a change in value
-        # ------------------------------------------
-        if not BasePlotlyType._vals_equal(curr_dict_vals, new_dict_vals):
-            self._send_prop_set(prop, new_dict_vals)
-
-        # Reparent
-        # --------
-        # ### Reparent new values and clear orphan data ###
-        if val is not None:
-            for v in val:
-                v._orphan_props.clear()
-                v._parent = self
-
-        # ### Unparent old value and update orphan data ###
-        if curr_val is not None:
-            for cv, cv_dict in zip(curr_val, curr_dict_vals):
-                if cv_dict is not None:
-                    cv._orphan_props.update(cv_dict)
-                cv._parent = None
-
-        # Update _compound_array_props
-        # ----------------------------
-        self._compound_array_props[prop] = val
-        return val
+        from ._figure_utils import set_compound_array_prop
+        return set_compound_array_prop(self, prop, val)
 
     def _send_prop_set(self, prop_path_str, val):
         """
